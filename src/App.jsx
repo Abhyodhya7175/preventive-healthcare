@@ -60,9 +60,13 @@ export default function App() {
     }, [user]);
 
     const handleLogin = (credentials) => {
+        setError("");
         axios.post('http://localhost:5000/api/login', credentials)
             .then(res => setUser(res.data))
-            .catch(() => setError("Invalid credentials."));
+            .catch((err) => {
+                const apiMsg = err?.response?.data?.msg;
+                setError(apiMsg || "Login failed. Please check your backend server.");
+            });
     };
 
     const handleCheckIn = (data) => {

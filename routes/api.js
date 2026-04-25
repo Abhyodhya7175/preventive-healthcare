@@ -1,7 +1,35 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import User from '../models/User.js'; // Make sure to add .js extension
 
 const router = express.Router();
+
+const demoUsersByEmail = new Map();
+const demoUsersById = new Map();
+
+function isDbConnected() {
+    return mongoose.connection.readyState === 1;
+}
+
+function getOrCreateDemoUser(email, password) {
+    const existing = demoUsersByEmail.get(email);
+    if (existing) {
+        return existing;
+    }
+
+    const user = {
+        _id: `demo-${Date.now()}`,
+        name: 'Test User',
+        email,
+        password,
+        healthData: [],
+        nutrition: [],
+    };
+
+    demoUsersByEmail.set(email, user);
+    demoUsersById.set(user._id, user);
+    return user;
+}
 
 // ... (the rest of your login and checkin routes remain exactly the same)
 
@@ -15,6 +43,20 @@ router.post('/login', (req, res) => {
         console.log("Login failed: Missing email or password.");
         return res.status(400).json({ msg: 'Please enter all fields' });
     }
+
+    if (!isDbConnected()) {
+        const user = demoUsersByEmail.get(email);
+        if (user) {
+            if (password !== user.password) {
+                return res.status(400).json({ msg: 'Invalid credentials' });
+            }
+            return res.json(user);
+        }
+
+        const newDemoUser = getOrCreateDemoUser(email, password);
+        return res.json(newDemoUser);
+    }
+
     // ... (rest of the function is the same)
     User.findOne({ email })
         .then(user => {
@@ -48,7 +90,16 @@ router.post('/login', (req, res) => {
         })
         .catch(err => {
             console.log("Database error during findOne:", err);
-            res.status(500).json({ msg: 'Server error during login.' });
+            const fallbackUser = demoUsersByEmail.get(email);
+            if (fallbackUser) {
+                if (password !== fallbackUser.password) {
+                    return res.status(400).json({ msg: 'Invalid credentials' });
+                }
+                return res.json(fallbackUser);
+            }
+
+            const newDemoUser = getOrCreateDemoUser(email, password);
+            return res.json(newDemoUser);
         });
 });
 
@@ -57,12 +108,27 @@ router.post('/login', (req, res) => {
 router.post('/checkin', (req, res) => {
     // ... (function is the same)
     const { userId, ...healthData } = req.body;
+
+    if (!isDbConnected()) {
+        const user = demoUsersById.get(userId);
+        if (!user) {
+            return res.status(404).json({ msg: 'User not found' });
+        }
+        user.healthData.push(healthData);
+        return res.json(user);
+    }
+
     User.findById(userId)
         .then(user => {
             user.healthData.push(healthData);
             user.save().then(updatedUser => res.json(updatedUser));
         })
-        .catch(err => res.status(404).json({ msg: 'User not found' }));
+        .catch(() => {
+            const user = demoUsersById.get(userId);
+            if (!user) return res.status(404).json({ msg: 'User not found' });
+            user.healthData.push(healthData);
+            return res.json(user);
+        });
 });
 // routes/api.js
 
@@ -71,35 +137,68 @@ router.post('/checkin', (req, res) => {
 // @route   GET api/healthdata/:userId
 // @desc    Get all health data for a user
 router.get('/healthdata/:userId', (req, res) => {
+    if (!isDbConnected()) {
+        const user = demoUsersById.get(req.params.userId);
+        if (!user) return res.status(404).json({ msg: 'User not found' });
+        return res.json(user.healthData || []);
+    }
+
   User.findById(req.params.userId)
     .then(user => {
       if (!user) return res.status(404).json({ msg: 'User not found' });
       res.json(user.healthData);
     })
-    .catch(err => res.status(500).json({ msg: 'Server error' }));
+        .catch(() => {
+            const user = demoUsersById.get(req.params.userId);
+            if (!user) return res.status(404).json({ msg: 'User not found' });
+            return res.json(user.healthData || []);
+        });
 });
 
 // @route   GET api/nutrition/:userId
 // @desc    Get all nutrition data for a user
 router.get('/nutrition/:userId', (req, res) => {
+    if (!isDbConnected()) {
+        const user = demoUsersById.get(req.params.userId);
+        if (!user) return res.status(404).json({ msg: 'User not found' });
+        return res.json(user.nutrition || []);
+    }
+
   User.findById(req.params.userId)
     .then(user => {
       if (!user) return res.status(404).json({ msg: 'User not found' });
       res.json(user.nutrition);
     })
-    .catch(() => res.status(500).json({ msg: 'Server error' }));
+        .catch(() => {
+            const user = demoUsersById.get(req.params.userId);
+            if (!user) return res.status(404).json({ msg: 'User not found' });
+            return res.json(user.nutrition || []);
+        });
 });
 
 // @route   POST api/nutrition
 // @desc    Add a new meal log for a user
 router.post('/nutrition', (req, res) => {
   const { userId, mealType, description, balance } = req.body;
+
+    if (!isDbConnected()) {
+        const user = demoUsersById.get(userId);
+        if (!user) return res.status(404).json({ msg: 'User not found' });
+        user.nutrition.push({ mealType, description, balance, date: new Date() });
+        return res.json(user.nutrition);
+    }
+
   User.findById(userId)
     .then(user => {
       user.nutrition.push({ mealType, description, balance, date: new Date() });
       user.save().then(updatedUser => res.json(updatedUser.nutrition));
     })
-    .catch(() => res.status(404).json({ msg: 'User not found' }));
+        .catch(() => {
+            const user = demoUsersById.get(userId);
+            if (!user) return res.status(404).json({ msg: 'User not found' });
+            user.nutrition.push({ mealType, description, balance, date: new Date() });
+            return res.json(user.nutrition);
+        });
 });
  // This line should be at the very end
 
